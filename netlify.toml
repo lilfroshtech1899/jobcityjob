@@ -1,6 +1,9 @@
 [build]
-  command = "node scripts/generate-runtime-config.js"
-  publish = "."
+  # Build into public/ and publish ONLY that folder. Publishing the repo root
+  # would expose backend/php/config/config.php, .env, server/ and scripts/ as
+  # downloadable files on a static host.
+  command = "node scripts/build.js"
+  publish = "public"
 
 [build.environment]
   NODE_VERSION = "22"
@@ -11,6 +14,16 @@
   to = "/index.html"
   status = 200
   force = true
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+    Content-Security-Policy = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://js.paystack.co; style-src 'self' https://fonts.googleapis.com https://paystack.com https://*.paystack.com 'sha256-wpfNbTFg1zVt8rdm/3holLiDWGovbFak6qX9Bc0EKdo='; style-src-elem 'self' https://fonts.googleapis.com https://paystack.com https://*.paystack.com 'sha256-wpfNbTFg1zVt8rdm/3holLiDWGovbFak6qX9Bc0EKdo='; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com https://paystack.com https://*.paystack.com data:; img-src 'self' data: blob: https://images.unsplash.com https://jobcityjob.app https://paystack.com https://*.paystack.com; media-src 'self' https://assets.mixkit.co; connect-src 'self' https://api.paystack.co https://*.paystack.co https://*.paystack.com https://open.er-api.com https://api.exchangerate-api.com; frame-src https://*.paystack.co https://*.paystack.com; worker-src 'self' blob:; manifest-src 'self'"
 
 [[headers]]
   for = "/js/config/runtime-config.js"

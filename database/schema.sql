@@ -219,6 +219,20 @@ CREATE TABLE IF NOT EXISTS jc_ratings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ------------------------------------------------------------
+-- 6b. CONTENT OWNERSHIP  (FIX 5)
+-- ------------------------------------------------------------
+-- Separate table so existing blog/rating rows are never altered. Rows with
+-- no owner record are legacy content and remain admin-only for edits/deletes.
+CREATE TABLE IF NOT EXISTS jc_content_owners (
+  content_type VARCHAR(16)  NOT NULL,
+  content_id   VARCHAR(64)  NOT NULL,
+  owner_id     VARCHAR(64)  NOT NULL,
+  created_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (content_type, content_id),
+  KEY idx_content_owner_owner (owner_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------
 -- 7. EMAIL EVENTS  (interview invites, email delivery/bounce)
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS jc_email_events (
@@ -272,3 +286,80 @@ CREATE TABLE IF NOT EXISTS jc_rate_limits (
   KEY idx_rl_bucket (bucket),
   KEY idx_rl_window (window_start)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------
+-- 10. JOB LISTINGS  (employer roles / vacancies)
+--     Feeds the admin overview ("Total job listings"). The counter is real
+--     and reads this table; it stays at 0 until job-posting data is added.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS jc_jobs (
+  id             VARCHAR(64)   NOT NULL,
+  employer_id    VARCHAR(36)   NULL,
+  title          VARCHAR(255)  NOT NULL,
+  company        VARCHAR(255)  NULL,
+  country        VARCHAR(120)  NULL,
+  city           VARCHAR(120)  NULL,
+  category       VARCHAR(120)  NULL,
+  description    TEXT          NULL,
+  salary_min     DECIMAL(12,2) NULL,
+  salary_currency VARCHAR(10)  NULL DEFAULT 'NGN',
+  work_type      VARCHAR(80)   NULL,
+  status         VARCHAR(30)   NOT NULL DEFAULT 'open', -- open | closed | draft
+  created_at     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_jobs_employer (employer_id),
+  KEY idx_jobs_status (status),
+  KEY idx_jobs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------
+-- 11. JOB APPLICATIONS  (employee applications to job listings)
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS jc_applications (
+  id              VARCHAR(64)  NOT NULL,
+  job_id          VARCHAR(64)  NULL,
+  employer_id     VARCHAR(36)  NULL,
+  employee_id     VARCHAR(64)  NULL,   -- jc_employees.id
+  employee_user_id VARCHAR(36) NULL,   -- jc_users.id
+  status          VARCHAR(30)  NOT NULL DEFAULT 'new', -- new | reviewing | shortlisted | hired | rejected
+  note            TEXT         NULL,
+  created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_applications_job (job_id),
+  KEY idx_applications_employer (employer_id),
+  KEY idx_applications_employee (employee_user_id),
+  KEY idx_applications_status (status),
+  KEY idx_applications_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------
+-- 12. NOTIFICATIONS  (admin / employer / employee inboxes)
+--     One row per recipient so unread state and read times are per-user.
+--     Broadcasts are expanded into one row per matching user at send time.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS jc_notifications (
+  id             VARCHAR(64)  NOT NULL,
+  batch_id       VARCHAR(64)  NULL,     -- groups an admin broadcast
+  recipient_id   VARCHAR(64)  NOT NULL, -- jc_users.id or 'admin'
+  recipient_type VARCHAR(20)  NOT NULL DEFAULT 'employee', -- employee | employer | admin
+  audience       VARCHAR(20)  NOT NULL DEFAULT 'user',     -- user | employer | employee | all
+  title          VARCHAR(255) NOT NULL,
+  body           TEXT         NULL,
+  type           VARCHAR(40)  NOT NULL DEFAULT 'system',   -- system | announcement | account | payment | unlock | alert
+  link           VARCHAR(255) NULL,
+  is_read        TINYINT(1)   NOT NULL DEFAULT 0,
+  read_at        DATETIME     NULL,
+  created_by     VARCHAR(64)  NULL,     -- 'admin' or a user id
+  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_notifications_recipient (recipient_id, is_read, created_at),
+  KEY idx_notifications_batch (batch_id),
+  KEY idx_notifications_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Default platform pricing row (admin can change it at any time from /desk).
+INSERT INTO jc_settings (`key`, `value`)
+VALUES ('unlock_price_ngn', '100')
+ON DUPLICATE KEY UPDATE `key` = `key`;

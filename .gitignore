@@ -7,8 +7,15 @@ node_modules/
 .env.production
 
 # PHP API local secrets — never commit (keep only config.example.php)
-api/config.php
-api/_smoke*.ps1
+backend/php/config/config.php
+backend/php/api/_smoke*.ps1
+
+# Runtime user uploads (avatars) — user data, never commit
+backend/php/api/uploads/
+
+# Local email webhook event log (contains customer addresses)
+server/email-events.json
+server/.env
 
 # Logs
 *.log
@@ -18,12 +25,12 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 
-# Supabase CLI temp / generated files
-supabase/.temp/
+# Unused legacy Supabase files (quarantined under database/legacy)
+database/legacy/supabase/.temp/
 
 # Vercel build output — generated locally by scripts/build.js
 public/
 
-# NOTE: js/config/runtime-config.js is intentionally committed as a placeholder template.
+# NOTE: frontend/js/config/runtime-config.js is intentionally committed as a template.
 # The build script (scripts/generate-runtime-config.js) overwrites it with real
 # values from environment variables at deploy time, so do NOT ignore it here.

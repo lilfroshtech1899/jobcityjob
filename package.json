@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Jobcityjob — global job placement. Static SPA + PHP/MySQL API + Paystack.",
   "scripts": {
-    "build": "node scripts/generate-runtime-config.js",
-    "preview": "node scripts/build.js && node server/email-webhooks.js"
+    "build": "node scripts/build.js",
+    "serve": "php -S 127.0.0.1:8000 router.php",
+    "preview": "npm run build && node server/email-webhooks.js"
   }
 }

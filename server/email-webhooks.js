@@ -3,15 +3,25 @@
  *
  * Mount on your backend (Express example).
  * Supports common payload shapes from Resend, SendGrid, Amazon SES (SNS),
- * and a simple generic JSON format for testing.
+ * and a simple generic JSON format for internal testing.
  *
- * Env:
- *   RESEND_WEBHOOK_SECRET   – optional Svix/Resend signing secret
- *   SENDGRID_WEBHOOK_VERIFY – optional basic shared secret header
- *   JOBCITYJOB_API_SECRET      – protect admin list endpoint
+ * SECURITY: all webhook routes fail closed. Provider signatures are verified
+ * before any event is stored, and internal/read routes require an API key.
+ * Never log or expose the values of the secrets below.
+ *
+ * Required env:
+ *   RESEND_WEBHOOK_SECRET        – Svix/Resend signing secret (whsec_...)
+ *   SENDGRID_WEBHOOK_PUBLIC_KEY  – SendGrid signed-event ECDSA public key (PEM)
+ *   JOBCITYJOB_API_SECRET        – protects /events, /suppressed and generic test route
+ *
+ * Amazon SES/SNS messages are verified against the signed certificate URL in
+ * each message (HTTPS + AWS hostname allowlist). No extra SNS secret is needed.
+ *
+ * The old optional SENDGRID_WEBHOOK_VERIFY shared-header mode is no longer
+ * accepted because it did not authenticate the message body.
  */
 
-import "./load-env.js"; // load project-root .env (PAYSTACK/API secrets)
+import "./load-env.js"; // load project-root .env (server-side only)
 
 import express from "express";
 import crypto from "crypto";
@@ -23,8 +33,10 @@ import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_FILE = path.join(__dirname, "email-events.json");
+const SIGNATURE_MAX_AGE_MS = 5 * 60 * 1000;
+const SNS_MAX_AGE_MS = 15 * 60 * 1000;
 
-/** Persist events to a local JSON file (swap for Redis/Postgres in production) */
+/** Persist events to a local JSON file (swap for a database in production). */
 function loadEvents() {
   try {
     if (!fs.existsSync(DATA_FILE)) return [];
@@ -49,6 +61,215 @@ function appendEvent(evt) {
   saveEvents(events);
   return events[0];
 }
+
+/* ---------------- Signature verification helpers ---------------- */
+
+function headerValue(headers, name) {
+  const v = headers && headers[String(name).toLowerCase()];
+  if (Array.isArray(v)) return String(v[0] ?? "");
+  return v == null ? "" : String(v);
+}
+
+function asBuffer(value) {
+  return Buffer.isBuffer(value) ? value : Buffer.from(value == null ? "" : String(value), "utf8");
+}
+
+function safeEqualBuffers(a, b) {
+  if (!Buffer.isBuffer(a) || !Buffer.isBuffer(b) || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function safeEqualText(a, b) {
+  return safeEqualBuffers(Buffer.from(String(a ?? "")), Buffer.from(String(b ?? "")));
+}
+
+function parseTimestamp(value) {
+  const s = String(value ?? "").trim();
+  if (!s) return NaN;
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (!Number.isFinite(n)) return NaN;
+    return s.length > 10 ? n : n * 1000; // treat 10-digit values as Unix seconds
+  }
+  return Date.parse(s);
+}
+
+function freshTimestamp(value, maxAgeMs, nowMs) {
+  const t = parseTimestamp(value);
+  return Number.isFinite(t) && Math.abs(nowMs - t) <= maxAgeMs;
+}
+
+function normalizePem(value) {
+  return String(value ?? "").replace(/\\n/g, "\n").trim();
+}
+
+/**
+ * Resend uses Svix signatures:
+ *   svix-id, svix-timestamp, svix-signature: "v1,<base64>,..."
+ * HMAC-SHA256 is computed over `${id}.${timestamp}.${rawBody}`.
+ */
+export function verifySvixSignature(rawBody, headers, secret, nowMs = Date.now()) {
+  if (!secret) return false;
+  const id = headerValue(headers, "svix-id");
+  const timestamp = headerValue(headers, "svix-timestamp");
+  const signatureHeader = headerValue(headers, "svix-signature");
+  if (!id || !timestamp || !signatureHeader) return false;
+  if (!freshTimestamp(timestamp, SIGNATURE_MAX_AGE_MS, nowMs)) return false;
+
+  const key = String(secret).startsWith("whsec_")
+    ? Buffer.from(String(secret).slice(6), "base64")
+    : Buffer.from(String(secret), "utf8");
+  if (!key.length) return false;
+
+  const prefix = Buffer.from(`${id}.${timestamp}.`, "utf8");
+  const signed = Buffer.concat([prefix, asBuffer(rawBody)]);
+  const expected = crypto.createHmac("sha256", key).update(signed).digest();
+
+  const candidates = signatureHeader
+    .split(/\s+/)
+    .filter((part) => part.startsWith("v1,"))
+    .map((part) => part.slice(3))
+    .filter(Boolean);
+
+  for (const candidate of candidates) {
+    let supplied;
+    try {
+      supplied = Buffer.from(candidate, "base64");
+    } catch {
+      continue;
+    }
+    if (safeEqualBuffers(expected, supplied)) return true;
+  }
+  return false;
+}
+
+/**
+ * SendGrid signed events use ECDSA P-256 over `${timestamp}${rawBody}`:
+ *   x-twilio-email-event-webhook-timestamp
+ *   x-twilio-email-event-webhook-signature (base64)
+ */
+export function verifySendGridSignature(rawBody, headers, publicKey, nowMs = Date.now()) {
+  const key = normalizePem(publicKey);
+  const timestamp = headerValue(headers, "x-twilio-email-event-webhook-timestamp");
+  const signature = headerValue(headers, "x-twilio-email-event-webhook-signature");
+  if (!key || !timestamp || !signature) return false;
+  if (!freshTimestamp(timestamp, SIGNATURE_MAX_AGE_MS, nowMs)) return false;
+
+  try {
+    const verifier = crypto.createVerify("SHA256");
+    verifier.update(Buffer.concat([Buffer.from(timestamp, "utf8"), asBuffer(rawBody)]));
+    return verifier.verify(key, Buffer.from(signature, "base64"));
+  } catch {
+    return false;
+  }
+}
+
+/** SNS certificates must come from HTTPS AWS SNS endpoints only. */
+export function isAllowedSnsCertificateUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  if (!/^sns\.[a-z0-9-]+\.amazonaws\.com$/i.test(url.hostname)) return false;
+  return /^\/SimpleNotificationService-[\w-]+\.pem$/.test(url.pathname);
+}
+
+const snsCertCache = new Map();
+
+export async function fetchSnsCertificate(url, fetchImpl = fetch) {
+  if (!isAllowedSnsCertificateUrl(url)) return "";
+  if (snsCertCache.has(url)) return snsCertCache.get(url);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetchImpl(url, { signal: controller.signal });
+    if (!response.ok) return "";
+    const text = await response.text();
+    if (!text.includes("BEGIN CERTIFICATE")) return "";
+    snsCertCache.set(url, text);
+    return text;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Verify an Amazon SNS envelope using its own signed certificate (Sig v1 SHA-1 or v2 SHA-256). */
+export async function verifySnsSignature(message, certificateFetcher = fetchSnsCertificate, nowMs = Date.now()) {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return false;
+  const signatureVersion = String(message.SignatureVersion ?? "1");
+  if (signatureVersion !== "1" && signatureVersion !== "2") return false;
+  if (!message.Signature || !message.Message || !message.MessageId || !message.Timestamp || !message.TopicArn || !message.Type) {
+    return false;
+  }
+  if (!isAllowedSnsCertificateUrl(message.SigningCertURL)) return false;
+  if (!freshTimestamp(message.Timestamp, SNS_MAX_AGE_MS, nowMs)) return false;
+
+  const fields = ["Message", "MessageId"];
+  if (Object.prototype.hasOwnProperty.call(message, "Subject")) fields.push("Subject");
+  fields.push("Timestamp", "TopicArn", "Type");
+  const canonical = fields.map((field) => `${field}\n${message[field]}\n`).join("");
+
+  const certificate = await certificateFetcher(message.SigningCertURL);
+  if (!certificate) return false;
+  try {
+    const verifier = crypto.createVerify(signatureVersion === "2" ? "RSA-SHA256" : "RSA-SHA1");
+    verifier.update(canonical, "utf8");
+    return verifier.verify(certificate, Buffer.from(message.Signature, "base64"));
+  } catch {
+    return false;
+  }
+}
+
+/** Internal routes: fail closed unless JOBCITYJOB_API_SECRET is configured. */
+export function requireApiKey(req, res, next) {
+  const configured = process.env.JOBCITYJOB_API_SECRET;
+  const supplied = headerValue(req.headers, "x-jobcityjob-key");
+  if (!configured || !safeEqualText(supplied, configured)) {
+    return res.status(401).json({ ok: false, error: "Unauthorized" });
+  }
+  return next();
+}
+
+function requireResendSignature(req, res, next) {
+  const secret = process.env.RESEND_WEBHOOK_SECRET;
+  const raw = req.rawBody || asBuffer(JSON.stringify(req.body ?? {}));
+  if (!secret || !verifySvixSignature(raw, req.headers, secret)) {
+    return res.status(401).json({ ok: false, error: "Invalid webhook signature" });
+  }
+  return next();
+}
+
+function requireSendGridSignature(req, res, next) {
+  const publicKey = process.env.SENDGRID_WEBHOOK_PUBLIC_KEY;
+  const raw = req.rawBody || asBuffer(JSON.stringify(req.body ?? {}));
+  if (!publicKey || !verifySendGridSignature(raw, req.headers, publicKey)) {
+    return res.status(401).json({ ok: false, error: "Invalid webhook signature" });
+  }
+  return next();
+}
+
+async function requireSnsSignature(req, res, next) {
+  let message = req.body;
+  if (typeof message === "string") {
+    try {
+      message = JSON.parse(message);
+    } catch {
+      return res.status(401).json({ ok: false, error: "Invalid webhook signature" });
+    }
+  }
+  if (!(await verifySnsSignature(message))) {
+    return res.status(401).json({ ok: false, error: "Invalid webhook signature" });
+  }
+  req.snsMessage = message;
+  return next();
+}
+
+/* ---------------- Payload normalization ---------------- */
 
 /** Normalize provider-specific payloads → Jobcityjob event */
 function normalizeEvent(raw, source) {
@@ -166,74 +387,74 @@ export function isSuppressed(email, events = loadEvents()) {
   );
 }
 
+/* ---------------- Router ---------------- */
+
+function captureRawBody(req, res, buf) {
+  req.rawBody = Buffer.from(buf);
+}
+
+const jsonBody = express.json({ type: "*/*", verify: captureRawBody });
+const textBody = express.text({ type: "*/*", verify: captureRawBody });
+
 export function createEmailWebhookRouter() {
   const router = express.Router();
 
-  // Resend / generic JSON
-  router.post("/webhooks/email/resend", express.json({ type: "*/*" }), (req, res) => {
-    // Optional: verify Svix signature if RESEND_WEBHOOK_SECRET is set
+  // Resend / generic JSON — Svix signature required.
+  router.post("/webhooks/email/resend", jsonBody, requireResendSignature, (req, res) => {
     const events = asArray(normalizeEvent(req.body, "resend"));
     events.forEach((e) => appendEvent(e));
     res.status(200).json({ ok: true, accepted: events.length });
   });
 
-  // SendGrid posts a JSON array
-  router.post("/webhooks/email/sendgrid", express.json({ type: "*/*" }), (req, res) => {
+  // SendGrid posts a JSON array — ECDSA signature required.
+  router.post("/webhooks/email/sendgrid", jsonBody, requireSendGridSignature, (req, res) => {
     const events = asArray(normalizeEvent(req.body, "sendgrid"));
     events.forEach((e) => appendEvent(e));
     res.status(200).json({ ok: true, accepted: events.length });
   });
 
-  // SES SNS (may be text/plain JSON)
-  router.post(
-    "/webhooks/email/ses",
-    express.text({ type: "*/*" }),
-    (req, res) => {
-      let body = req.body;
-      try {
-        body = typeof body === "string" ? JSON.parse(body) : body;
-      } catch {
-        /* keep raw */
+  // SES SNS (may be text/plain JSON) — SNS signature required.
+  router.post("/webhooks/email/ses", textBody, async (req, res) => {
+    try {
+      await requireSnsSignature(req, res, () => {});
+      if (res.headersSent) return;
+      const message = req.snsMessage;
+      if (message.Type === "SubscriptionConfirmation") {
+        console.info("SES SNS subscription confirmation received and signature verified.");
+        return res.status(200).json({ ok: true, confirmation: "confirm-subscription-manually" });
       }
-      // SNS subscription handshake
-      if (body?.Type === "SubscriptionConfirmation" && body.SubscribeURL) {
-        console.log("SES SNS confirm URL:", body.SubscribeURL);
-        // In production: fetch(body.SubscribeURL) to confirm
-        return res.status(200).send("Confirm subscription manually or via fetch");
-      }
-      const events = asArray(normalizeEvent(body, "ses"));
+      const events = asArray(normalizeEvent(message, "ses"));
       events.forEach((e) => appendEvent(e));
-      res.status(200).json({ ok: true, accepted: events.length });
+      return res.status(200).json({ ok: true, accepted: events.length });
+    } catch (error) {
+      console.error("[jobcityjob] SES webhook processing failed:", error && error.name ? error.name : "unknown error");
+      return res.status(500).json({ ok: false, error: "Webhook processing failed" });
     }
-  );
+  });
 
-  // Generic test + multi-provider
-  router.post("/webhooks/email", express.json(), (req, res) => {
+  // Internal test + multi-provider endpoint — API key required.
+  router.post("/webhooks/email", jsonBody, requireApiKey, (req, res) => {
     const events = asArray(normalizeEvent(req.body, req.body?.provider || "generic"));
     if (!events.length) {
       return res.status(400).json({ ok: false, error: "Unrecognized payload" });
     }
     const saved = events.map((e) => appendEvent(e));
-    res.status(200).json({ ok: true, events: saved });
+    return res.status(200).json({ ok: true, events: saved });
   });
 
-  // List recent events (protect in production)
-  router.get("/webhooks/email/events", (req, res) => {
-    const secret = process.env.JOBCITYJOB_API_SECRET;
-    if (secret && req.header("X-Jobcityjob-Key") !== secret) {
-      return res.status(401).json({ ok: false, error: "Unauthorized" });
-    }
+  // List recent events — API key required (fails closed when unconfigured).
+  router.get("/webhooks/email/events", requireApiKey, (req, res) => {
     const status = req.query.status;
     let events = loadEvents();
     if (status) events = events.filter((e) => e.status === status);
-    res.json({ ok: true, events: events.slice(0, 200) });
+    return res.json({ ok: true, events: events.slice(0, 200) });
   });
 
-  // Suppression check before send
-  router.get("/webhooks/email/suppressed", (req, res) => {
+  // Suppression check before send — API key required.
+  router.get("/webhooks/email/suppressed", requireApiKey, (req, res) => {
     const email = req.query.email;
     if (!email) return res.status(400).json({ ok: false, error: "email required" });
-    res.json({ ok: true, email, suppressed: isSuppressed(email) });
+    return res.json({ ok: true, email, suppressed: isSuppressed(email) });
   });
 
   return router;
@@ -260,7 +481,7 @@ if (process.argv[1] && process.argv[1].includes("email-webhooks")) {
   app.use(express.static(PUBLIC_DIR));
   app.use((req, res, next) => {
     if (req.path.startsWith("/webhooks/")) return next();
-    res.sendFile(path.join(PUBLIC_DIR, "index.html"));
+    return res.sendFile(path.join(PUBLIC_DIR, "index.html"));
   });
 
   // Listens on all interfaces (0.0.0.0) so it works both locally and over

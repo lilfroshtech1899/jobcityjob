@@ -1,0 +1,61 @@
+# ============================================================
+# Jobcityjob — Apache hardening + routing
+# ------------------------------------------------------------
+# Private source lives in backend/, frontend/, database/, docs/,
+# deployment/ and server/. Only the generated public/ tree is served
+# to browsers, and only backend/php/api/index.php is reachable as the
+# PHP API front controller.
+# ============================================================
+
+# Never list directory contents.
+Options -Indexes
+
+# --- Dotfiles: .env, .env.local, .git/, .htaccess itself, etc. ---
+<FilesMatch "^\.">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# --- Source / config / docs that must not be served ---
+<FilesMatch "(?i)(^config\.php$|^config\.example\.php$|\.sql$|^composer\.(json|lock)$|^package(-lock)?\.json$|^README\.md$|^LICENSE$)">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # Allow ONLY the PHP front controller inside backend/. Everything else
+  # (config.php, endpoints/, lib/, installers) is private.
+  RewriteRule ^backend/php/api/index\.php$ - [L]
+  RewriteRule ^backend/ - [F,L]
+
+  # No source tree is public when Apache serves the repository root.
+  RewriteRule ^(frontend|database|docs|deployment|scripts|server)/ - [F,L]
+
+  # Stable browser URL: /api/index.php -> backend/php/api/index.php
+  RewriteRule ^api/index\.php$ backend/php/api/index.php [L,QSA]
+
+  # Generated static output lives in public/ when served from this docroot.
+  RewriteRule ^$ public/index.html [L]
+  RewriteRule ^(index\.html|404\.html|robots\.txt|sitemap\.xml|_redirects)$ public/$1 [L]
+  RewriteRule ^desk/?$ public/desk/index.html [L]
+  RewriteRule ^(css|js|assets)/(.+)$ public/$1/$2 [L]
+
+  # SPA fallback for client-side routes, never for API/private paths.
+  RewriteCond %{REQUEST_URI} !^/api/
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^(.+)$ public/index.html [L]
+</IfModule>

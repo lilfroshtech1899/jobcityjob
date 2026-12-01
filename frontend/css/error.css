@@ -1,0 +1,67 @@
+/* Standalone styling for redirect and error pages (external for strict CSP). */
+:root {
+  --primary: #1d4ed8;
+  --ink: #111827;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --page: #f6f8fb;
+  --surface: #ffffff;
+  --radius: 14px;
+  --shadow: 0 4px 12px rgba(15, 23, 42, .07);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 1.5rem;
+  background: var(--page);
+  color: var(--ink);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.6;
+}
+
+.error-shell { width: 100%; max-width: 520px; }
+
+.error-card {
+  padding: 2rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+  margin-bottom: 1.25rem;
+  color: var(--ink);
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.logo-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.error-card h1 { margin: 0 0 .5rem; font-size: 1.5rem; }
+.error-card p { margin: 0 0 1rem; color: var(--muted); font-size: .9rem; }
+.error-card a { color: var(--primary); font-weight: 650; }
+
+@media (max-width: 560px) {
+  body { padding: 1rem; }
+  .error-card { padding: 1.5rem 1.1rem; }
+}
