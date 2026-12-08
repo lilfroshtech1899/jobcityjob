@@ -94,7 +94,14 @@ function h_employees_list(): void
     if (!$viewer) {
         jcj_fail('Authentication required to browse candidates.', 401, 'not_authenticated');
     }
-    $raw = jcj_db()->query('SELECT * FROM jc_employees ORDER BY created_at DESC')->fetchAll();
+    // Draft / in-progress profiles are saved for the owner but must never
+    // appear to employers until the employee completes the profile.
+    $raw = jcj_db()->query(
+        'SELECT e.* FROM jc_employees e
+         INNER JOIN jc_users u ON u.id = e.user_id
+         WHERE u.profile_complete = 1
+         ORDER BY e.created_at DESC'
+    )->fetchAll();
     jcj_ok(['employees' => jcj_present_employees($raw, $viewer)]);
 }
 

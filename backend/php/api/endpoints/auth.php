@@ -20,8 +20,8 @@ function h_auth_signup(): void
     // applies only to new registrations. Character count (not just bytes) is
     // used so non-ASCII passwords are measured fairly.
     $passwordLength = function_exists('mb_strlen') ? mb_strlen($password, 'UTF-8') : strlen($password);
-    if ($passwordLength < 12) {
-        jcj_fail('Password must be at least 12 characters.', 422, 'weak_password');
+    if ($passwordLength < 6) {
+        jcj_fail('Password must be at least 6 characters.', 422, 'weak_password');
     }
     if (strlen($password) > 4096) {
         jcj_fail('Password is too long.', 422, 'weak_password');

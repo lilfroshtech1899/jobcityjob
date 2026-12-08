@@ -4,7 +4,7 @@
  */
 let currentUser = null;
 let currentLang = "en";
-let currentCurrency = "NGN";
+let currentCurrency = "USD";
 let selectedCandidates = [];
 let pendingUnlock = null;
 
@@ -17,6 +17,7 @@ let userNotifications = [];
 let userUnreadCount = 0;
 let homeCountriesCount = 0;
 let homeStatsTimer = null;
+let searchRunning = false;
 
 const SPA_PAGE_IDS = new Set([
   "home", "how", "pricing", "about", "employee-dash", "employee-form",
@@ -53,7 +54,7 @@ function setMenuState(open) {
   menu.classList.toggle("open", open);
   if (toggle) {
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.innerHTML = icon3d(open ? "close" : "menu", "icon3d--menu" + (open ? " icon3d--close" : ""));
+    toggle.setAttribute("aria-label", open ? "Close menu" : "Open menu");
   }
 }
 
@@ -186,6 +187,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   updatePriceDisplay();
   applyTranslations();
   associateFormLabels();
+  initGlobalValidation();
   initDelegatedEvents();
 
   // Restore session from the PHP API (if configured)
@@ -242,7 +244,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 function loadPrefs() {
   currentLang = localStorage.getItem("jobcityjob_lang") || "en";
-  currentCurrency = localStorage.getItem("jobcityjob_currency") || "NGN";
+  currentCurrency = localStorage.getItem("jobcityjob_currency") || "USD";
   const langEl = document.getElementById("langSelect");
   const curEl = document.getElementById("currencySelect");
   if (langEl) langEl.value = currentLang;
@@ -393,6 +395,200 @@ function closestEl(target, selector) {
   return target && target.closest ? target.closest(selector) : null;
 }
 
+// ---------- Global input validation ----------
+// Every form is validated with the same rules: required fields must be
+// filled, invalid values are reported, the first problem is scrolled into
+// view and highlighted, and the message clears as soon as it is corrected.
+function radioGroupFor(control) {
+  if (control.type !== "radio" || !control.name) return [control];
+  const scope = control.form || document;
+  return Array.from(scope.querySelectorAll(`input[type="radio"][name="${CSS.escape(control.name)}"]`));
+}
+
+function validationAnchor(control) {
+  if (control.type === "radio") {
+    const group = radioGroupFor(control);
+    return group.find(item => item.required) || group[0] || control;
+  }
+  return control;
+}
+
+function isControlEmpty(control) {
+  if (control.type === "radio") return !radioGroupFor(control).some(item => item.checked);
+  if (control.type === "checkbox") return !control.checked;
+  if (control.type === "file") return !control.files || control.files.length === 0;
+  return String(control.value == null ? "" : control.value).trim() === "";
+}
+
+function getControlErrorMessage(control) {
+  if (control.type === "radio") {
+    const group = radioGroupFor(control);
+    const required = group.some(item => item.required);
+    if (required && !group.some(item => item.checked)) return "Please select an option.";
+    return "";
+  }
+  if (!control.willValidate) return "";
+  const empty = isControlEmpty(control);
+  if (empty) {
+    if (!control.required) return "";
+    if (control.tagName === "SELECT") return "Please select an option.";
+    if (control.type === "checkbox") return "Please check this box to continue.";
+    return "Please fill out this field.";
+  }
+  const validity = control.validity;
+  if (validity.typeMismatch) {
+    if (control.type === "email") return "Please enter a valid email address.";
+    if (control.type === "url") return "Please enter a valid URL.";
+    return "Please enter a valid value.";
+  }
+  if (validity.badInput) return "Please enter a valid number.";
+  if (validity.patternMismatch) return "Please match the requested format.";
+  if (validity.tooShort) return "Please use at least " + control.minLength + " characters.";
+  if (validity.tooLong) return "Please use no more than " + control.maxLength + " characters.";
+  if (validity.rangeUnderflow) return "Please enter a value of at least " + control.min + ".";
+  if (validity.rangeOverflow) return "Please enter a value no more than " + control.max + ".";
+  if (validity.stepMismatch) return "Please enter a valid value.";
+  if (!validity.valid) return "Please enter a valid value.";
+  return "";
+}
+
+function fieldErrorContainer(control) {
+  if (control.type === "radio") {
+    const group = control.closest(".radio-group") || control.closest(".profession-grid");
+    if (group) return group;
+  }
+  if (control.type === "checkbox") {
+    const group = control.closest(".checkbox-group");
+    if (group) return group;
+  }
+  return control.closest(".form-group") || control.closest(".method-panel") || control.parentElement;
+}
+
+function showFieldError(control, message) {
+  const container = fieldErrorContainer(control);
+  if (!container) return;
+  const controls = control.type === "radio" ? radioGroupFor(control) : [control];
+  container.classList.add("has-error");
+  let errorEl = container.querySelector(":scope > .field-error");
+  if (!errorEl) {
+    errorEl = document.createElement("p");
+    errorEl.className = "field-error";
+    errorEl.id = "field-error-" + (++generatedFieldId);
+    errorEl.setAttribute("role", "alert");
+    container.appendChild(errorEl);
+  }
+  errorEl.textContent = message;
+  controls.forEach(item => {
+    item.classList.add("field-invalid");
+    item.setAttribute("aria-invalid", "true");
+    const ids = (item.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+    if (!ids.includes(errorEl.id)) ids.push(errorEl.id);
+    item.setAttribute("aria-describedby", ids.join(" "));
+  });
+}
+
+function clearFieldError(control) {
+  const container = fieldErrorContainer(control);
+  if (!container) return;
+  container.classList.remove("has-error");
+  container.querySelectorAll(":scope > .field-error").forEach(el => el.remove());
+  const controls = control.type === "radio" ? radioGroupFor(control) : [control];
+  controls.forEach(item => {
+    item.classList.remove("field-invalid");
+    item.removeAttribute("aria-invalid");
+    const ids = (item.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean)
+      .filter(id => !/^field-error-\d+$/.test(id));
+    if (ids.length) item.setAttribute("aria-describedby", ids.join(" "));
+    else item.removeAttribute("aria-describedby");
+  });
+}
+
+function focusInvalidField(control) {
+  const container = fieldErrorContainer(control) || control;
+  const target = control.type === "radio"
+    ? (container.querySelector('input[type="radio"]:not([disabled])') || container)
+    : control;
+  try {
+    container.scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (_) {
+    container.scrollIntoView();
+  }
+  if (target && typeof target.focus === "function") {
+    try {
+      target.focus({ preventScroll: true });
+    } catch (_) {
+      target.focus();
+    }
+  }
+}
+
+function validateFormFields(controls, options = {}) {
+  const seen = new Set();
+  let firstInvalid = null;
+  controls.forEach(control => {
+    if (!control || !control.matches || !control.matches("input, select, textarea")) return;
+    if (control.type === "hidden" || control.disabled) return;
+    const anchor = validationAnchor(control);
+    if (seen.has(anchor)) return;
+    seen.add(anchor);
+    const message = getControlErrorMessage(control);
+    if (message) {
+      showFieldError(control, message);
+      if (!firstInvalid) firstInvalid = control;
+    } else {
+      clearFieldError(control);
+    }
+  });
+  if (firstInvalid && options.focus !== false) focusInvalidField(firstInvalid);
+  return { valid: !firstInvalid, firstInvalid };
+}
+
+function validateFormElement(form) {
+  return validateFormFields(Array.from(form.querySelectorAll("input, select, textarea")));
+}
+
+function handleGlobalFormValidation(e) {
+  const form = e.target;
+  if (!form || form.tagName !== "FORM") return;
+  if (!validateFormElement(form).valid) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}
+
+function handleFieldCorrection(e) {
+  const control = e.target;
+  if (!control || !control.matches || !control.matches("input, select, textarea")) return;
+  if (control.type === "hidden") return;
+  const container = fieldErrorContainer(control);
+  if (!container || !container.classList.contains("has-error")) return;
+  const message = getControlErrorMessage(control);
+  if (message) showFieldError(control, message);
+  else clearFieldError(control);
+}
+
+function handleFormReset(e) {
+  const form = e.target;
+  if (!form || form.tagName !== "FORM") return;
+  setTimeout(() => {
+    form.querySelectorAll("input, select, textarea").forEach(clearFieldError);
+  }, 0);
+}
+
+function prepareFormValidation(root = document) {
+  const scope = root instanceof Element ? root : document;
+  if (scope.tagName === "FORM") scope.noValidate = true;
+  scope.querySelectorAll("form").forEach(form => { form.noValidate = true; });
+}
+
+function initGlobalValidation() {
+  prepareFormValidation(document);
+  document.addEventListener("submit", handleGlobalFormValidation, true);
+  document.addEventListener("input", handleFieldCorrection, true);
+  document.addEventListener("change", handleFieldCorrection, true);
+  document.addEventListener("reset", handleFormReset, true);
+}
+
 function handleDelegatedClick(e) {
   const target = e.target;
 
@@ -426,6 +622,7 @@ function handleDelegatedClick(e) {
     case "logout": logout(); break;
     case "close-modal": closeModal(el.dataset.modal); break;
     case "scroll-category": scrollToEmpCategory(el.dataset.target); break;
+    case "save-employee-draft": saveEmployeeProfile(null, { draft: true }); break;
     case "proceed-payment": proceedToPayment(); break;
     case "submit-payment": submitCardPayment(); break;
     case "invite": openInviteModal(id, el.dataset.channel); break;
@@ -767,8 +964,8 @@ async function loadPricingSettings() {
 
 /** Same NGN value converted to the visitor's selected currency */
 function getUnlockPriceInCurrency(code) {
-  const curCode = code || currentCurrency || "NGN";
-  const cur = (typeof CURRENCIES !== "undefined" && CURRENCIES[curCode]) ? CURRENCIES[curCode] : { symbol: "₦", ngnPerUnit: 1 };
+  const curCode = code || currentCurrency || "USD";
+  const cur = (typeof CURRENCIES !== "undefined" && CURRENCIES[curCode]) ? CURRENCIES[curCode] : CURRENCIES.USD;
   const ngn = getUnlockPriceNGN();
   const per = cur.ngnPerUnit || 1;
   const value = ngn / per;
@@ -798,7 +995,7 @@ function updatePriceDisplay() {
 
 function formatPrice(amountOrNgn) {
   if (typeof amountOrNgn === "number" && amountOrNgn > 0 && amountOrNgn !== getUnlockPriceNGN()) {
-    const cur = CURRENCIES[currentCurrency] || CURRENCIES.NGN;
+    const cur = CURRENCIES[currentCurrency] || CURRENCIES.USD;
     const value = amountOrNgn / (cur.ngnPerUnit || 1);
     const text = cur.ngnPerUnit >= 50
       ? cur.symbol + value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -948,6 +1145,7 @@ function populateCurrencySelects() {
     opt.textContent = code + " (" + CURRENCIES[code].symbol + ")";
     sel.appendChild(opt);
   });
+  sel.value = "USD";
 }
 
 // ---------- Auth (PHP API) ----------
@@ -1149,13 +1347,15 @@ async function prefillEmployeeForm() {
   applyEmployeeCountryRules(profile.country_code || profile.countryName || profile.country || empC?.value || "", profile);
 }
 
-async function saveEmployeeProfile(e) {
-  e.preventDefault();
+async function saveEmployeeProfile(e, options = {}) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
+  const isDraft = options.draft === true;
   if (!currentUser || currentUser.type !== "employee") {
     toast("Please login as employee", "error");
     return;
   }
-  const form = e.target;
+  const form = (e && e.target) || document.getElementById("employeeForm");
+  if (!form) return;
   const data = {};
   new FormData(form).forEach((v, k) => { data[k] = v; });
   if (data.jobCategory) data.industry = data.jobCategory;
@@ -1237,12 +1437,26 @@ async function saveEmployeeProfile(e) {
 
   try {
     await JCDB.saveEmployee(payload);
+    if (isDraft) {
+      // A draft is never marked complete, so employers cannot treat a
+      // half-finished profile as a finished one.
+      const patch = { profile_complete: false };
+      if (data.fullName) patch.name = data.fullName;
+      await JCDB.updateUserProfile(currentUser.id, patch);
+      if (currentUser) {
+        currentUser.profile_complete = false;
+        if (data.fullName) currentUser.name = data.fullName;
+      }
+      toast("Draft saved. Your profile is marked “In progress” — complete it whenever you are ready.", "success");
+      showPage("employee-dash");
+      return;
+    }
     await JCDB.updateUserProfile(currentUser.id, {
       profile_complete: true,
       name: data.fullName || currentUser.name
     });
     if (currentUser) currentUser.profile_complete = true;
-    toast("Profile saved successfully!", "success");
+    toast("Profile completed successfully!", "success");
     showPage("employee-dash");
   } catch (err) {
     toast("Could not save profile: " + ((err && err.message) || err), "error");
@@ -1258,9 +1472,12 @@ async function renderEmployeeDash() {
     try { profile = await JCDB.getEmployeeByUser(currentUser.id); } catch (_) {}
   }
   const status = document.getElementById("profileStatus");
-  if (profile) {
+  if (profile && currentUser && currentUser.profile_complete) {
     status.innerHTML = "Complete" + icon3d("tick", "icon3d--status");
     status.className = "status-badge complete";
+  } else if (profile) {
+    status.textContent = "In progress – complete your profile to appear in employer searches";
+    status.className = "status-badge in-progress";
   } else {
     status.textContent = "Incomplete – please complete your profile";
     status.className = "status-badge incomplete";
@@ -1300,13 +1517,41 @@ function countriesMatch(empCountry, empCode, criteriaCountry) {
   );
 }
 
+function setSearchLoading(loading) {
+  const searchResults = document.getElementById("searchResults");
+  const list = document.getElementById("resultsList");
+  const count = document.getElementById("resultCount");
+  const unlockBar = document.getElementById("unlockBar");
+  const btn = document.querySelector('#employerForm button[type="submit"]');
+  if (loading) {
+    if (searchResults) {
+      searchResults.classList.remove("js-hidden");
+      searchResults.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (list) {
+      list.innerHTML = '<div class="search-loading" role="status" aria-live="polite"><span class="search-spinner" aria-hidden="true"></span><span>Searching verified candidates…</span></div>';
+    }
+    if (count) count.textContent = "";
+    if (unlockBar) unlockBar.classList.add("js-hidden");
+    if (btn) {
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+    }
+  } else if (btn) {
+    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+  }
+}
+
 async function runSearch(e) {
-  e.preventDefault();
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
   if (!currentUser || currentUser.type !== "employer") {
     toast("Please login as employer", "error");
     return;
   }
-  const form = e.target;
+  if (searchRunning) return;
+  const form = (e && e.target) || document.getElementById("employerForm");
+  if (!form) return;
   const criteria = {};
   new FormData(form).forEach((v, k) => { criteria[k] = v; });
   criteria.minExperience = parseInt(criteria.minExperience) || 0;
@@ -1318,9 +1563,20 @@ async function runSearch(e) {
     criteria.countryName = getCountryNameFromCode(criteria.countryCode) || criteria.country;
   }
 
+  searchRunning = true;
+  setSearchLoading(true);
   let employees = [];
-  if (apiReady()) {
-    try { employees = await JCDB.listEmployees(); } catch (_) {}
+  let loadError = null;
+  try {
+    if (apiReady()) employees = await JCDB.listEmployees();
+  } catch (err) {
+    loadError = err;
+  } finally {
+    setSearchLoading(false);
+    searchRunning = false;
+  }
+  if (loadError) {
+    toast("Could not load candidates. Please check your connection and try again.", "error");
   }
 
   window._lastSearchCriteria = criteria;
@@ -1846,10 +2102,16 @@ const ADMIN_TAB_META = {
 async function adminLogin() {
   const input = document.getElementById("adminPass");
   const pass = input ? input.value : "";
-  if (!pass) {
-    toast("Please enter the admin password", "error");
+  if (!pass.trim()) {
+    if (input) {
+      showFieldError(input, "Please fill out this field.");
+      focusInvalidField(input);
+    } else {
+      toast("Please enter the admin password", "error");
+    }
     return;
   }
+  if (input) clearFieldError(input);
   if (!apiReady()) {
     toast("API not configured. Check js/config/runtime-config.js (JOBCITYJOB_API_URL).", "error");
     return;
@@ -1955,6 +2217,7 @@ function adminSetContent(html) {
   if (!box) return;
   box.innerHTML = html;
   associateFormLabels(box);
+  prepareFormValidation(box);
 }
 
 function adminLoading(label) {
@@ -2288,7 +2551,7 @@ function adminViewEmployee(accountId) {
       ["Skills", skills],
       ["Availability", e.availability || "—"],
       ["Work type", e.work_type || "—"],
-      ["Expected salary", e.salary_min != null ? (e.salary_currency || "NGN") + " " + Number(e.salary_min).toLocaleString() : "—"]
+      ["Expected salary", e.salary_min != null ? (e.salary_currency || "USD") + " " + Number(e.salary_min).toLocaleString() : "—"]
     ])}
     ${adminDetailSection("Account", [
       ["Joined", adminDate(e.joined_at)],
@@ -2693,6 +2956,7 @@ function openAdminModal(html) {
   }
   body.innerHTML = html;
   associateFormLabels(body);
+  prepareFormValidation(body);
   focusModal(overlay);
 }
 
@@ -2730,7 +2994,7 @@ function injectAdminPage() {
           <p>Sign in to manage employers, job seekers, payments, pricing and notifications.</p>
           <div class="form-group">
             <label for="adminPass">Admin password</label>
-            <input type="password" id="adminPass" placeholder="Enter admin password" autocomplete="current-password"  />
+            <input type="password" id="adminPass" placeholder="Enter admin password" autocomplete="current-password" required />
           </div>
           <button class="btn btn-primary btn-block" id="adminLoginBtn" data-action="admin-login">Sign in to console</button>
           <a href="/" class="admin-back-link" data-action="page" data-page="home" data-prevent-default="true"><img class="icon3d icon3d--admin-back" src="assets/icons/3d/back.png" alt="" aria-hidden="true" /> Back to the website</a>
@@ -2791,7 +3055,9 @@ function injectAdminPage() {
   const main = document.querySelector("main");
   if (!main) return;
   main.insertAdjacentHTML("beforeend", html);
-  associateFormLabels(document.getElementById("page-admin"));
+  const adminPage = document.getElementById("page-admin");
+  associateFormLabels(adminPage);
+  prepareFormValidation(adminPage);
 }
 
 /* Legacy entry point kept for compatibility with the original dashboard. */

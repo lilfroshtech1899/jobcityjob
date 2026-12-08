@@ -23,12 +23,12 @@ return [
     ],
 
     'app' => [
-        // Optional canonical URL, e.g. "https://jobcityjob.app" (informational).
+        // Optional canonical URL, e.g. "https://jobcityjob.com" (informational).
         'base_url' => '',
         // Exact origins allowed to call the API with credentials (CORS).
         // Same-origin requests need no entry. In production, list only the
         // real front-end origin(s); never use a wildcard.
-        // e.g. ['https://jobcityjob.app', 'http://localhost:5500'].
+        // e.g. ['https://jobcityjob.com', 'http://localhost:5500'].
         'allowed_origins' => [],
         'session_name'    => 'jcj_sess',
         // Must stay false in production. API errors are deliberately generic.

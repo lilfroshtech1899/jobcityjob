@@ -57,7 +57,7 @@ Source front-end files are **not** the deployed files. Run `node scripts/build.j
 1. Copy `backend/php/config/config.example.php` to `backend/php/config/config.php`.
 2. Fill in the real values:
    - `db`: MySQL host, database name, user and password. Use a dedicated least-privilege account, not `root`.
-   - `app.allowed_origins`: exact front-end origins only, e.g. `['https://jobcityjob.app']`. Never use `*`.
+   - `app.allowed_origins`: exact front-end origins only, e.g. `['https://jobcityjob.com']`. Never use `*`.
    - `app.debug`: keep `false`.
    - `app.session_idle_timeout` / `app.session_absolute_timeout`: keep positive values.
    - `app.trust_proxy`: keep `false` unless the API is behind a known reverse proxy/CDN. If enabled, list the exact proxy `REMOTE_ADDR` values in `app.trusted_proxies`.
@@ -132,7 +132,7 @@ Apache note: `.htaccess` maps the stable browser URL `/api/index.php` to `backen
 ## 4. Authentication and sessions
 
 - Registration and login are handled by `backend/php/api/endpoints/auth.php` using PHP sessions.
-- New passwords must be at least **12 characters** and at most **4096 bytes**. Existing accounts are not forced to change their passwords.
+- New passwords must be at least **6 characters** and at most **4096 bytes**. Existing accounts are not forced to change their passwords.
 - Passwords are stored only as `password_hash()` values. A successful sign-in may trigger `password_needs_rehash()` to upgrade the algorithm; it does not change password strength.
 - Cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` when the request is detected as HTTPS.
 - Idle and absolute session timeouts are enforced.
