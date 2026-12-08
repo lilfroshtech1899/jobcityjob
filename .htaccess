@@ -10,6 +10,13 @@
 # Never list directory contents.
 Options -Indexes
 
+# Always revalidate HTML/JS/CSS so a new upload is visible immediately.
+<IfModule mod_headers.c>
+  <FilesMatch "\.(html|js|css)$">
+    Header set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+</IfModule>
+
 # --- Dotfiles: .env, .env.local, .git/, .htaccess itself, etc. ---
 <FilesMatch "^\.">
   <IfModule mod_authz_core.c>

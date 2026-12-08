@@ -8,6 +8,11 @@ let currentCurrency = "USD";
 let selectedCandidates = [];
 let pendingUnlock = null;
 
+// Versioned currency preference key. A new key lets us drop the old NGN
+// default that was saved in visitors' browsers by earlier builds.
+const CURRENCY_STORAGE_KEY = "jobcityjob_currency_v2";
+const DEFAULT_CURRENCY = "USD";
+
 // The unlock fee is administered from /desk (stored in jc_settings). It
 // starts at the bundled fallback and is refreshed from the API on load so a
 // price change automatically applies to future payments on every device.
@@ -242,18 +247,47 @@ document.addEventListener("DOMContentLoaded", async () => {
   startHomepageStatsRefresh();
 });
 
+function readStoredCurrency() {
+  try {
+    const current = localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (current && typeof CURRENCIES !== "undefined" && CURRENCIES[current]) {
+      return current;
+    }
+
+    // Migrate the old preference key. The old default was NGN, so ignore
+    // that one legacy value and fall back to USD; keep any other explicit
+    // currency the visitor had selected.
+    const legacyRaw = localStorage.getItem("jobcityjob_currency");
+    if (legacyRaw) {
+      let legacy = legacyRaw;
+      if (legacy.length >= 2 && legacy[0] === '"' && legacy[legacy.length - 1] === '"') {
+        try { legacy = JSON.parse(legacy); } catch (_) {}
+      }
+      if (legacy && legacy !== "NGN" && typeof CURRENCIES !== "undefined" && CURRENCIES[legacy]) {
+        localStorage.setItem(CURRENCY_STORAGE_KEY, legacy);
+        return legacy;
+      }
+    }
+  } catch (_) {}
+  return DEFAULT_CURRENCY;
+}
+
 function loadPrefs() {
   currentLang = localStorage.getItem("jobcityjob_lang") || "en";
-  currentCurrency = localStorage.getItem("jobcityjob_currency") || "USD";
+  currentCurrency = readStoredCurrency();
   const langEl = document.getElementById("langSelect");
   const curEl = document.getElementById("currencySelect");
   if (langEl) langEl.value = currentLang;
-  if (curEl) curEl.value = currentCurrency;
+  if (curEl) {
+    const hasOption = Array.from(curEl.options).some(option => option.value === currentCurrency);
+    if (!hasOption) currentCurrency = DEFAULT_CURRENCY;
+    curEl.value = currentCurrency;
+  }
 }
 
 function storePrefs() {
   localStorage.setItem("jobcityjob_lang", currentLang);
-  localStorage.setItem("jobcityjob_currency", currentCurrency);
+  localStorage.setItem(CURRENCY_STORAGE_KEY, currentCurrency);
 }
 
 function saveUser() {
@@ -940,7 +974,7 @@ function changeLanguage(lang) {
 
 function changeCurrency(cur) {
   currentCurrency = cur;
-  localStorage.setItem("jobcityjob_currency", cur);
+  localStorage.setItem(CURRENCY_STORAGE_KEY, cur);
   updatePriceDisplay();
 }
 
